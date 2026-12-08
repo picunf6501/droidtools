@@ -1380,7 +1380,7 @@ class NotificationReceiverService : NotificationListenerService() {
             return
         }
         val latestMessage = if (telegramMessage) runCatching {
-            Notification.MessagingStyle.extractMessagingStyleFromNotification(notification)?.messages?.lastOrNull()
+            androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)?.messages?.lastOrNull()
         }.getOrNull() else null
         if (telegramMessage && (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && latestMessage == null) {
             Log.d("TelegramIsland", "Skipped group summary")
