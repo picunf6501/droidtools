@@ -1389,7 +1389,7 @@ class NotificationReceiverService : NotificationListenerService() {
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
-            ?: latestMessage?.senderPerson?.name?.toString()
+            ?: latestMessage?.person?.name?.toString()
         val text = latestMessage?.text?.toString()?.takeIf { it.isNotBlank() }
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
