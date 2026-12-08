@@ -1273,8 +1273,6 @@ class NotificationReceiverService : NotificationListenerService() {
 
         val packageName = sbn.packageName
         if (packageName == this.packageName) return // Ignore self
-        val telegram = packageName == "org.telegram.messenger" || packageName == "org.telegram.messenger.web"
-        if (telegram) Log.d("TelegramIsland", "Received notification; blocked=${currentSettings.blockedPackages.contains(packageName)}")
         if (currentSettings.blockedPackages.contains(packageName)) return
 
         val notification = sbn.notification ?: return
@@ -1337,9 +1335,12 @@ class NotificationReceiverService : NotificationListenerService() {
         }
 
         // 2. Skip media notifications (Media controls are handled exclusively via MediaSessionManager with slider & controls)
-        val telegramMessage = telegram && (notification.category == Notification.CATEGORY_MESSAGE || extras.containsKey(Notification.EXTRA_MESSAGES) || extras.getString(Notification.EXTRA_TEMPLATE)?.contains("MessagingStyle") == true)
-        if (!telegramMessage && isMediaNotification(sbn, notification)) {
-            if (telegram) Log.d("TelegramIsland", "Skipped as media")
+        val isTelegramMessage = (packageName == "org.telegram.messenger" ||
+            packageName == "org.telegram.messenger.web") &&
+            (notification.category == Notification.CATEGORY_MESSAGE ||
+                extras.containsKey(Notification.EXTRA_MESSAGES) ||
+                extras.getString(Notification.EXTRA_TEMPLATE)?.contains("MessagingStyle") == true)
+        if (!isTelegramMessage && isMediaNotification(sbn, notification)) {
             val token: android.media.session.MediaSession.Token? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, android.media.session.MediaSession.Token::class.java)
             } else {
@@ -1375,30 +1376,15 @@ class NotificationReceiverService : NotificationListenerService() {
         }
 
         // Skip ongoing notifications UNLESS they report live progress (e.g. downloads, navigation)
-        if (isOngoing && !hasProgress && !telegramMessage) {
-            if (telegram) Log.d("TelegramIsland", "Skipped ongoing notification")
-            return
-        }
-        val latestMessage = if (telegramMessage) runCatching {
-            androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)?.messages?.lastOrNull()
-        }.getOrNull() else null
-        if (telegramMessage && (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && latestMessage == null) {
-            Log.d("TelegramIsland", "Skipped group summary")
-            return
-        }
+        if (isOngoing && !hasProgress) return
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
-            ?: latestMessage?.person?.name?.toString()
-        val text = latestMessage?.text?.toString()?.takeIf { it.isNotBlank() }
-            ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
 
-        if (title.isNullOrBlank() && text.isNullOrBlank()) {
-            if (telegram) Log.d("TelegramIsland", "Skipped empty content")
-            return
-        }
+        if (title.isNullOrBlank() && text.isNullOrBlank()) return
 
         val appName = try {
             val pm = packageManager
@@ -1457,7 +1443,6 @@ class NotificationReceiverService : NotificationListenerService() {
         if (hasProgress) {
             IslandStateManager.updateProgress(notifInfo)
         } else {
-            if (telegram) Log.d("TelegramIsland", "Forwarding notification to island")
             IslandStateManager.updateNotification(notifInfo)
         }
     }
