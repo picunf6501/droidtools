@@ -1554,6 +1554,7 @@ fun IslandOverlayRoot(
     // Minimised Island Pill: sits docked at settings.topOffsetDp.dp (or flush at 0.dp in Tear-drop mode).
     // When expanding, it animates from its compact width down to 0.dp.
     // When minimising, it animates from 0.dp back to its compact width.
+    val safePortraitWidth = configuration.screenWidthDp.dp * (300f / 1260f)
     val targetCompactWidth = when {
         !isOccupied && !settings.alwaysShowPill && !hasPersistent -> 0.dp
         card1Active -> 0.dp // Shrinks horizontally into 0 width while card expands!
@@ -1586,7 +1587,7 @@ fun IslandOverlayRoot(
                 settings.widthDp.dp.coerceAtLeast(80.dp) + (teardropEarRadius * 2f)
             }
         }
-    }
+    }.let { if (!isLandscape && !isSideCutout) it.coerceAtMost((safePortraitWidth - 8.dp).coerceAtLeast(1.dp)) else it }
 
     // Expanded Cards: Card 1 (and Card 2 if dual mode).
     // When expanded, Card 1 slides down to (settings.topOffsetDp + 52).dp, widening to 340.dp * scale.
@@ -2064,8 +2065,34 @@ fun IslandOverlayRoot(
     // Outer container: full touch bounds when expanded to capture outside tap, or exact bounds when minimised.
     // When in landscape, locks compact Droidbubble to portrait orientation along the physical top cutout edge,
     // while expanded cards always display upright in landscape orientation at the top-center of the screen!
+    // Keep every rendered pixel (including split bubbles and spring overshoot)
+    // inside the central corridor while it is in the status-bar band.
+    val statusBandPx = maxOf(
+        with(densityForScreen) { 52.dp.toPx() },
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            view.rootWindowInsets?.getInsetsIgnoringVisibility(
+                android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.displayCutout()
+            )?.top?.toFloat() ?: 0f
+        } else 0f
+    )
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().drawWithContent {
+            if (isLandscape || isSideCutout) {
+                drawContent()
+            } else {
+                val half = (fullScreenWidthDp.toPx() * (150f / 1260f)).coerceAtMost(size.width / 2f)
+                val center = size.width / 2f
+                val band = statusBandPx.coerceAtMost(size.height)
+                val safePath = Path().apply {
+                    addRect(androidx.compose.ui.geometry.Rect(center - half, 0f, center + half, band))
+                    if (band < size.height) {
+                        addRect(androidx.compose.ui.geometry.Rect(0f, band, size.width, size.height))
+                    }
+                }
+                val contentScope = this
+                clipPath(safePath) { contentScope.drawContent() }
+            }
+        },
         contentAlignment = Alignment.TopCenter
     ) {
         // Tap outside backdrop when expanded (active during whole expand and collapse animation)
