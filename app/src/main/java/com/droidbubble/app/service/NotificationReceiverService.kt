@@ -1275,16 +1275,12 @@ class NotificationReceiverService : NotificationListenerService() {
 
         val packageName = sbn.packageName
         if (packageName == this.packageName) return // Ignore self
-        val isTelegram = isTelegramPackage(packageName)
-        if (currentSettings.blockedPackages.contains(packageName)) {
-            if (isTelegram) Log.d("TelegramIsland", "Skipped: package blocked in settings")
-            return
-        }
+        if (currentSettings.blockedPackages.contains(packageName)) return
 
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
-        val isTelegramChat = isTelegram && isTelegramMessage(notification)
-        if (isTelegram) Log.d("TelegramIsland", "Received: category=${notification.category}, chat=$isTelegramChat, ongoing=${sbn.isOngoing}")
+        val telegramChat = isTelegramChatNotification(sbn, notification)
+        if (telegramChat) Log.d("TelegramIsland", "Chat notification received")
 
         // 0. If a "screen recording saved" notification arrives, immediately shut down recording state
         if (isScreenRecordingSavedNotification(sbn, notification)) {
@@ -1344,7 +1340,6 @@ class NotificationReceiverService : NotificationListenerService() {
 
         // 2. Skip media notifications (Media controls are handled exclusively via MediaSessionManager with slider & controls)
         if (isMediaNotification(sbn, notification)) {
-            if (isTelegram) Log.d("TelegramIsland", "Routed to media")
             val token: android.media.session.MediaSession.Token? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, android.media.session.MediaSession.Token::class.java)
             } else {
@@ -1380,10 +1375,7 @@ class NotificationReceiverService : NotificationListenerService() {
         }
 
         // Skip ongoing notifications UNLESS they report live progress (e.g. downloads, navigation)
-        if (isOngoing && !hasProgress && !isTelegramChat) {
-            if (isTelegram) Log.d("TelegramIsland", "Skipped: ongoing non-chat notification")
-            return
-        }
+        if (isOngoing && !hasProgress && !telegramChat) return
 
         var title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
@@ -1391,34 +1383,26 @@ class NotificationReceiverService : NotificationListenerService() {
             ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
 
-        // Telegram can store the message body in MessagingStyle instead of EXTRA_TEXT.
-        if (isTelegramChat && !hasProgress) {
+        // Only Telegram chat notifications: recover missing MessagingStyle fields.
+        if (telegramChat && !hasProgress) {
             @Suppress("DEPRECATION")
-            val latestMessage = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-                ?.filterIsInstance<Bundle>()
-                ?.lastOrNull()
+            val message = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+                ?.filterIsInstance<Bundle>()?.lastOrNull()
             if (title.isNullOrBlank()) {
-                @Suppress("DEPRECATION")
-                val sender = latestMessage?.getParcelable<android.os.Parcelable>("sender_person") as? android.app.Person
                 title = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
                     ?.takeIf { it.isNotBlank() }
-                    ?: sender?.name?.toString()?.takeIf { it.isNotBlank() }
-                    ?: latestMessage?.getCharSequence("sender")?.toString()
+                    ?: message?.getCharSequence("sender")?.toString()
             }
-            // Prefer the actual message over a subtext-only fallback.
             if (extras.getCharSequence(Notification.EXTRA_TEXT).isNullOrBlank() &&
                 extras.getCharSequence(Notification.EXTRA_BIG_TEXT).isNullOrBlank()) {
-                text = latestMessage?.getCharSequence("text")?.toString()?.takeIf { it.isNotBlank() }
+                text = message?.getCharSequence("text")?.toString()?.takeIf { it.isNotBlank() }
                     ?: extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
                         ?.lastOrNull { it.isNotBlank() }?.toString()
                     ?: text
             }
         }
 
-        if (title.isNullOrBlank() && text.isNullOrBlank()) {
-            if (isTelegram) Log.d("TelegramIsland", "Skipped: no title or text")
-            return
-        }
+        if (title.isNullOrBlank() && text.isNullOrBlank()) return
 
         val appName = try {
             val pm = packageManager
@@ -1502,7 +1486,7 @@ class NotificationReceiverService : NotificationListenerService() {
         if (hasProgress) {
             IslandStateManager.updateProgress(notifInfo)
         } else {
-            if (isTelegram) Log.d("TelegramIsland", "Forwarded to island")
+            if (telegramChat) Log.d("TelegramIsland", "Chat forwarded to island")
             IslandStateManager.updateNotification(notifInfo)
         }
     }
@@ -1654,17 +1638,21 @@ class NotificationReceiverService : NotificationListenerService() {
         }
     }
 
-    private fun isTelegramPackage(packageName: String): Boolean =
-        packageName == "org.telegram.messenger" ||
-            packageName == "org.telegram.messenger.web"
-
-    private fun isTelegramMessage(notification: Notification): Boolean {
+    private fun isTelegramChatNotification(sbn: StatusBarNotification, notification: Notification): Boolean {
+        if (sbn.packageName != "org.telegram.messenger" &&
+            sbn.packageName != "org.telegram.messenger.web") return false
         val extras = notification.extras ?: return false
+        val template = extras.getString(Notification.EXTRA_TEMPLATE).orEmpty()
+        if (notification.category == Notification.CATEGORY_CALL ||
+            notification.category == Notification.CATEGORY_TRANSPORT ||
+            template.contains("CallStyle") || template.contains("MediaStyle") ||
+            extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) return false
         return notification.category == Notification.CATEGORY_MESSAGE ||
             extras.containsKey(Notification.EXTRA_MESSAGES) ||
-            extras.getString(Notification.EXTRA_TEMPLATE)?.contains("MessagingStyle") == true ||
+            template.contains("MessagingStyle") ||
             notification.actions?.any { it?.remoteInputs?.isNotEmpty() == true } == true ||
-            (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+            ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 &&
+                extras.containsKey(Notification.EXTRA_TEXT_LINES))
     }
 
     private fun isMediaNotification(sbn: StatusBarNotification, notification: Notification): Boolean {
@@ -1682,20 +1670,16 @@ class NotificationReceiverService : NotificationListenerService() {
             }
         }
 
-        // Telegram uses the same package for chats and audio. A media session alone
-        // does not make its chat notifications media notifications.
-        val isTelegram = isTelegramPackage(sbn.packageName)
-        if (isTelegram && isTelegramMessage(notification)) return false
+        // Telegram messages are not media just because Telegram has an active session.
+        if (isTelegramChatNotification(sbn, notification)) return false
 
         // 3. Sender is currently active media controller
-        if (!isTelegram) {
-            if (sbn.packageName == activeMediaController?.packageName) return true
-            try {
-                val componentName = ComponentName(this, NotificationReceiverService::class.java)
-                val activeSessions = mediaSessionManager?.getActiveSessions(componentName)
-                if (activeSessions?.any { it.packageName == sbn.packageName } == true) return true
-            } catch (_: Exception) {}
-        }
+        if (sbn.packageName == activeMediaController?.packageName) return true
+        try {
+            val componentName = ComponentName(this, NotificationReceiverService::class.java)
+            val activeSessions = mediaSessionManager?.getActiveSessions(componentName)
+            if (activeSessions?.any { it.packageName == sbn.packageName } == true) return true
+        } catch (_: Exception) {}
 
         // 4. Playback actions present (e.g. Previous, Next, Play, Pause)
         notification.actions?.forEach { action ->
